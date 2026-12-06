@@ -25,6 +25,12 @@ class MockOAuthConfig:
         self.issuer = issuer
 
 
+class MockZitadelOAuthConfig(MockOAuthConfig):
+    """Mock OAuth configuration for a Zitadel instance."""
+
+    provider = "zitadel"
+
+
 def get_test_oauth_config():
     """Test config provider function."""
     return MockOAuthConfig()
@@ -248,6 +254,24 @@ class TestOAuthAuthorizationDecorator:
 
         assert result == {"data": "test"}
         mock_verifier.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_provider_is_passed_to_the_verifier_when_not_auth0(self, mock_request, mock_verifier):
+        """A Zitadel config makes the verifier use Zitadel's endpoints and role claims."""
+
+        @oauth_authorization(scopes=["write:embeddings"], config_provider=lambda: MockZitadelOAuthConfig())
+        async def protected_endpoint(_rq: Request):
+            return {"message": "success"}
+
+        await protected_endpoint(_rq=mock_request)
+
+        mock_verifier.assert_called_once_with(
+            domain="test.auth0.com",
+            audience="https://api.test.com",
+            algorithms=["RS256"],
+            issuer="https://test.auth0.com/",
+            provider="zitadel",
+        )
 
 
 class TestOAuthAuthorizationClassDecorator:

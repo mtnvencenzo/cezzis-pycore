@@ -158,11 +158,12 @@ async def admin_route(payload: dict = Depends(verify_token)):
 ### OAuthTokenProvider
 
 **Constructor Parameters:**
-- `domain` (str): OAuth domain (e.g., "your-domain.auth0.com")
+- `domain` (str): OAuth domain (e.g., "your-domain.auth0.com"), or a base URL with a scheme (e.g., "http://localhost:8080")
 - `client_id` (str): OAuth application client ID
 - `client_secret` (str): OAuth application client secret
-- `audience` (str): API identifier/audience
+- `audience` (str): API identifier/audience (for Zitadel, the id of the API's project)
 - `scope` (str): Space-separated list of scopes
+- `provider` (str, optional): `"auth0"` (default) or `"zitadel"`, see [Providers](#providers)
 
 **Methods:**
 - `async get_access_token() -> str`: Get a valid access token (cached and auto-refreshed)
@@ -174,15 +175,35 @@ async def admin_route(payload: dict = Depends(verify_token)):
 - `audience` (str): Expected token audience
 - `algorithms` (list[str]): Allowed signing algorithms (e.g., ["RS256"])
 - `issuer` (str): Expected token issuer
+- `provider` (str, optional): `"auth0"` (default) or `"zitadel"`, see [Providers](#providers)
 
 **Methods:**
 - `async verify_token(token: str) -> dict`: Verify JWT and return payload
 - `verify_scopes(payload: dict, required_scopes: list[str]) -> bool`: Validate token has required scopes
-- `async get_jwks() -> dict`: Fetch JWKS from OAuth (cached)
+- `async get_jwks(force_refresh: bool = False) -> dict`: Fetch JWKS from OAuth (cached). When a token is signed with a key that is not in the cached set, the set is reloaded once (at most once a minute), so key rotation does not need a restart.
 
 **Exceptions:**
 - `TokenVerificationError`: Raised when token verification fails
 
+
+## Providers
+
+Everything defaults to Auth0 and behaves as before. Pass `provider="zitadel"` to use Zitadel:
+
+| | Auth0 (default) | Zitadel |
+| --- | --- | --- |
+| JWKS | `/.well-known/jwks.json` | `/oauth/v2/keys` |
+| Token endpoint | `/oauth/token` | `/oauth/v2/token` |
+| Authorization endpoint | `/authorize?audience=...` | `/oauth/v2/authorize` |
+| Audience | `audience` request parameter | scope `urn:zitadel:iam:org:project:id:{projectId}:aud`, built from `audience` |
+| Permissions | `scope` claim or `permissions` array | role keys in `urn:zitadel:iam:org:project:roles` or `urn:zitadel:iam:org:project:{projectId}:roles` |
+
+Notes for Zitadel:
+
+- `OAuthTokenProvider` sends `openid`, your `scope`, the project audience scope and `urn:zitadel:iam:org:projects:roles` (so role claims are in the token). Keep `scope` to standard or Zitadel scopes, as Zitadel has no custom API scopes.
+- `verify_scopes` reads the union of the `scope` claim, the `permissions` array and Zitadel role keys, so a required scope is satisfied by a role with the same key. Naming the Zitadel roles after the old Auth0 scopes (for example `write:embeddings`) means callers need no changes.
+- The service account or application must be set to issue **JWT** access tokens. Zitadel's access tokens have no `scope` claim, and no email or name.
+- `extract_permissions(payload)` returns the combined permissions if you need them directly.
 
 ## License
 This project is licensed under the MIT License - see the [LICENSE](../LICENSE) file for details.

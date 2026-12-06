@@ -17,9 +17,30 @@ _logger = logging.getLogger("oauth_authorization")
 _verifiers: dict[tuple, OAuth2TokenVerifier] = {}
 
 
+def _get_provider(config: OAuthConfig) -> str:
+    """The OAuth provider named by the config (``auth0`` or ``zitadel``). Configs without one use auth0."""
+    return (getattr(config, "provider", None) or "auth0").strip().lower()
+
+
 def _get_config_key(config: OAuthConfig) -> tuple:
     """Create a hashable key from OAuthConfig for caching verifiers."""
-    return (config.domain, config.audience, tuple(config.algorithms), config.issuer)
+    return (config.domain, config.audience, tuple(config.algorithms), config.issuer, _get_provider(config))
+
+
+def _create_verifier(config: OAuthConfig) -> OAuth2TokenVerifier:
+    """Create a verifier for the config. The provider is only passed when it is not the default (auth0)."""
+    kwargs: dict[str, str] = {}
+    provider = _get_provider(config)
+    if provider != "auth0":
+        kwargs["provider"] = provider
+
+    return OAuth2TokenVerifier(
+        domain=config.domain,
+        audience=config.audience,
+        algorithms=config.algorithms,
+        issuer=config.issuer,
+        **kwargs,
+    )
 
 
 def oauth_authorization(scopes: list[str], config_provider: Callable[[], OAuthConfig]):
@@ -30,8 +51,10 @@ def oauth_authorization(scopes: list[str], config_provider: Callable[[], OAuthCo
     - APIRouter classes (all methods will be protected)
 
     Args:
-        scopes: List of required OAuth scopes.
-        config_provider: A callable that returns an OAuthConfig instance.
+        scopes: List of required OAuth scopes. With Zitadel these are role keys: a required scope is satisfied
+            by a ``scope`` entry or by a role key in the token's roles claim.
+        config_provider: A callable that returns an OAuthConfig instance. It may also expose a ``provider``
+            attribute (``auth0``, the default, or ``zitadel``).
 
     Example:
         # On a method
@@ -92,12 +115,7 @@ def _wrap_function(func: Callable, required_scopes: list[str], oauth_config: OAu
             # Get or create verifier for this config
             config_key = _get_config_key(oauth_config)
             if config_key not in _verifiers:
-                _verifiers[config_key] = OAuth2TokenVerifier(
-                    domain=oauth_config.domain,
-                    audience=oauth_config.audience,
-                    algorithms=oauth_config.algorithms,
-                    issuer=oauth_config.issuer,
-                )
+                _verifiers[config_key] = _create_verifier(oauth_config)
 
             verifier = _verifiers[config_key]
             payload = await verifier.verify_token(token)

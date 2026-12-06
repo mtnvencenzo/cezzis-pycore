@@ -6,6 +6,15 @@ from typing import Protocol, runtime_checkable
 import httpx
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 
+from cezzis_oauth.oauth_provider import (
+    PROVIDER_AUTH0,
+    PROVIDER_ZITADEL,
+    ZITADEL_ROLES_SCOPE,
+    normalize_provider,
+    token_url,
+    zitadel_audience_scope,
+)
+
 
 @runtime_checkable
 class IOAuthTokenProvider(Protocol):
@@ -20,9 +29,23 @@ class OAuthTokenProvider(IOAuthTokenProvider):
     """
     Provides OAuth access tokens using OAuth 2.0 client credentials flow.
     Handles token caching and automatic refresh.
+
+    ``provider`` defaults to ``auth0``, where ``audience`` is sent as a request parameter and ``scope`` is passed
+    through. For ``zitadel``, ``audience`` is the id of the target API's project: it is requested with the project
+    audience scope, the roles scope is added so role claims are included, and ``scope`` should only hold standard or
+    Zitadel scopes (``openid`` is always sent).
     """
 
-    def __init__(self, domain: str, client_id: str, client_secret: str, audience: str, scope: str):
+    def __init__(
+        self,
+        domain: str,
+        client_id: str,
+        client_secret: str,
+        audience: str,
+        scope: str,
+        provider: str | None = PROVIDER_AUTH0,
+    ):
+        self._provider = normalize_provider(provider)
         self._domain = domain
         self._client_id = client_id
         self._client_secret = client_secret
@@ -64,19 +87,26 @@ class OAuthTokenProvider(IOAuthTokenProvider):
         Raises:
             RuntimeError: If token acquisition fails.
         """
-        token_url = f"https://{self._domain}/oauth/token"
+        endpoint = token_url(self._domain, self._provider)
 
         try:
             async with AsyncOAuth2Client(
                 client_id=self._client_id,
                 client_secret=self._client_secret,
             ) as client:
-                token = await client.fetch_token(
-                    token_url,
-                    grant_type="client_credentials",
-                    audience=self._audience,
-                    scope=self._scope,
-                )
+                if self._provider == PROVIDER_ZITADEL:
+                    token = await client.fetch_token(
+                        endpoint,
+                        grant_type="client_credentials",
+                        scope=self._zitadel_scope(),
+                    )
+                else:
+                    token = await client.fetch_token(
+                        endpoint,
+                        grant_type="client_credentials",
+                        audience=self._audience,
+                        scope=self._scope,
+                    )
 
                 # Cache token and expiry
                 access_token: str = token["access_token"]
@@ -93,3 +123,13 @@ class OAuthTokenProvider(IOAuthTokenProvider):
         except Exception as e:
             self._logger.error(f"Unexpected error fetching OAuth token: {e}")
             raise RuntimeError(f"Failed to fetch OAuth access token: {e}") from e
+
+    def _zitadel_scope(self) -> str:
+        """Build the Zitadel scope string: openid, the configured scopes, the audience scope and the roles scope."""
+        scopes = ["openid", *self._scope.split()]
+        if self._audience:
+            scopes.append(zitadel_audience_scope(self._audience))
+        scopes.append(ZITADEL_ROLES_SCOPE)
+
+        # Drop duplicates but keep the order
+        return " ".join(dict.fromkeys(scopes))
